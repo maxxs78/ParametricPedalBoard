@@ -171,6 +171,21 @@ export function buildDrawing(result, params) {
   push(`<path class="v f" fill-rule="evenodd" d="${outlinePath}"/>`);
   // Tragegriff (einteilig bzw. aufgeschoben) über der Oberkante
   if (d.handle) push(`<path class="v f" fill-rule="evenodd" d="${d.handle.polys.map(pg => 'M' + pts(pg.map(p => Sd(p[0], p[1]))).replace(/ /g, ' L') + ' Z').join(' ')}"/>`);
+  if (d.handle) {
+    // angeschraubt: Zapfen des Griffs in der außen offenen Nut der Endkappe, Senkschrauben
+    for (const pg of d.handle.tenons) polygon(pg.map(p => Sd(p[0], p[1])), 'v', false);
+    for (const c of d.handle.screws) { circ(Sd(c.y, c.z), c.rHead * s); circ(Sd(c.y, c.z), c.rClear * s, 'thin'); }
+    // einteilig, Endkappe geteilt: Fuge quer durch den Bügel mit Schwalbenschwanz, Lasche außen mit zwei Senkschrauben
+    for (const J of d.handle.joints) {
+      const L = (u, v) => Sd(J.P[0] + J.d[0] * u - J.d[1] * v, J.P[1] + J.d[1] * u + J.d[0] * v);
+      const e = J.bar / 2 + 1;
+      const a = J.Lh - 0.2, b = J.wS / 2 - 0.2;
+      polygon([[-a, -b], [a, -b], [a, b], [-a, b]].map(([u, v]) => L(u, v)), 'v', true);
+      line(L(0, -e), L(0, -b)); line(L(0, b), L(0, e));                 // Fuge neben der Lasche sichtbar, darunter verdeckt
+      polyline([[0, -b], [0, -J.nw / 2], [J.dd, -J.tw / 2], [J.dd, J.tw / 2], [0, J.nw / 2], [0, b]].map(([u, v]) => L(u, v)), 'h');
+      for (const [y, z] of J.bolts) { circ(Sd(y, z), J.rHead * s); circ(Sd(y, z), J.rClear * s, 'thin'); }
+    }
+  }
   // Taschen für die Schienen (von außen unsichtbar)
   push('<g clip-path="url(#sideclip)">');
   for (const pg of d.notches) polygon(pg.map(p => Sd(p[0], p[1])), 'h', false);

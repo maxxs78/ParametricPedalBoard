@@ -2012,7 +2012,10 @@ function drawingData(G, prof2D, cuts) {
     feet: p.feet ? feetY(G) : [], footD: p.footD, psus, pitch: G.rails.length > 1 ? G.rails[1] - G.rails[0] : 0,
     bendAngle: G.bendA, bendTotal: G.bendA * G.supports.length,
     handle: G.handle ? { polys: G.handle.polys, t: G.handle.hT, top: G.handle.zTop, bolt: G.handle.bolt, H: G.handle.H, L: G.handle.L,
-      joints: G.handle.joints.map(J => ({ P: J.P, d: J.d, wS: J.wS, Lh: HJ.Lh, bolts: J.bolts, tw: J.tw, nw: J.nw, dd: HJ.dd, bar: G.handle.bar })) } : null,
+      joints: G.handle.joints.map(J => ({ P: J.P, d: J.d, wS: J.wS, Lh: HJ.Lh, bolts: J.bolts, tw: J.tw, nw: J.nw, dd: HJ.dd, bar: G.handle.bar,
+        rClear: SCREW.M4L.clear / 2, rHead: SCREW.M4L.hd / 2 + 0.6 })),
+      tenons: G.handle.bolt ? polysOf(G.handle.tenonCS.intersect(stairOutline(G))) : [],
+      screws: G.handle.screws.map(sc => ({ y: sc.p[0], z: sc.p[1], rClear: sc.S.clear / 2, rHead: sc.S.hd / 2 + 0.3 })) } : null,
     hTop: Math.max(G.hBlast, G.handle ? G.handle.zTop : 0),
   };
 }
