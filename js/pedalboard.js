@@ -97,6 +97,7 @@ export const DEFAULTS = {
   back: true, backT: 4,
   text: '', textFont: 'metal-mania', textSize: 16, textMode: 'engrave', textDepth: 1.2, textHi: true,
   plateT: 4, slotH: 22, slotL: 90, slotBridge: 18,
+  handle: 'off', handleL: 120, handleH: 35, handleBar: 16, handleT: 12, handleAngle: 25, handlePos: 0,
   clips: [],          // PedalClips: { size, w, d, type: 'spring'|'bayonet', rot, at: { site, x } | null }
   tol: 0.3,
 };
@@ -339,6 +340,7 @@ function derive(p) {
   G.goodPsus = G.psus.filter(P => !P.bad);
   G.braces = [];                                   // folgt nach der Schnittplanung (generate)
   G.back = p.back ? deriveBack(G) : null;
+  G.handle = null;                                 // folgt in generate (braucht den WASM-Kern)
   return G;
 }
 
@@ -597,13 +599,17 @@ function planCuts(G, T) {
       for (const cand of candidates) if (Math.abs(cand - ideal) < best) { best = Math.abs(cand - ideal); c = cand; }
       if (best > G.Dtot / k / 3) c = ideal;
       if (cuts.length && c <= cuts[cuts.length - 1].c + 40) c = ideal;
+      // nicht durch einen Griff-Fuß: an die nähere Seite des Fußbereichs schieben
+      if (G.handle) for (const [f0, f1] of G.handle.feet) if (c + DD > f0 && c < f1) c = (c + DD / 2 < (f0 + f1) / 2) ? f0 - DD : f1;
       cuts.push(jointAt(G, c));
     }
     let ok = true;
     for (let i = 0; i < k && ok; i++) {
       const y0 = i === 0 ? 0 : cuts[i - 1].c;
       const y1 = i === k - 1 ? G.Dtot : cuts[i].c + cuts[i].dd;
-      const zTop = i === k - 1 ? G.hBlast : topAtY(G, cuts[i].c);
+      let zTop = i === k - 1 ? G.hBlast : topAtY(G, cuts[i].c);
+      const hc = G.handle && G.handle.cap;                   // Griff bzw. Zapfen erhöhen das Teil
+      if (hc && hc.y1 > y0 && hc.y0 < y1) zTop = Math.max(zTop, hc.zTop);
       if (!fitOnBed(y1 - y0, zTop, T, G.bx, G.by, G.bz).ok) ok = false;
     }
     if (ok) return { cuts, ok: true };
@@ -623,6 +629,235 @@ function stairOutline(G) {
   }
   return poly(pts);
 }
+// ================================================================ Tragegriffe an den Endkappen
+// Trapezförmiger Bügel über der Oberkante, nur im äußeren Teil der Endkappe (x = 0 … handleT), damit die
+// Schienentaschen (innen, von oben offen) frei bleiben. Gezeichnet im Sehnen-Rahmen: u entlang der Sehne
+// zwischen den beiden Fußpunkten auf der Oberkante, v senkrecht dazu nach oben. Bei Stufen wird der Bügel so
+// weit angehoben, dass er über allen Absätzen liegt; seine Beine reichen dann bis auf die Kontur hinunter.
+// Einteilig: Geht eine Teilungsfuge der Endkappe durch den Bügel, wird er dort wie die Seitenteile verbunden –
+// Schwalbenschwanz quer zum Bügel (von der Seite gesteckt) und eine Lasche außen, von der Seite mit M4 verschraubt.
+// Angeschraubt: Unter jedem Griff-Fuß sitzt ein Schwalbenschwanz-Zapfen (unten breiter). Die Endkappe hat dafür
+// eine passende Schwalbenschwanz-Nut, oben und außen offen, innen geschlossen. Der Griff wird von außen quer
+// eingeschoben, bis der Zapfen am Nutende anliegt, und je Fuß mit einer Senkkopfschraube von außen gesichert
+// (durch den Zapfen, Gewinde in der Endkappe hinter dem Nutende).
+const HANDLE_EMBED = 2;                 // so tief greifen Beine und Zapfen in die Oberkante
+const HB_H = 10, HB_ANG = 15, HB_W = 5; // Zapfen: Tiefe unter der Oberkante, Flankenwinkel; Schuh neben dem Zapfen
+const HB_GRIP = 5, HB_XB = 4;           // Gewinde in der Endkappe hinter dem Nutende, Mindestlänge des Zapfens
+const HJ = { tS: 4, hs: 2.4, Lh: 17, bs: 11, dd: 5.5 };   // Griff-Lasche: Dicke, Kopfsenkung, halbe Länge, Schraubenabstand, Zapfenlänge
+function topChain(G) {
+  const out = [];
+  G.tiers.forEach((t, i) => { if (i) out.push([t.y0, G.tiers[i - 1].hB]); out.push([t.y0, t.hF], [t.y0 + t.D, t.hB]); });
+  return out;
+}
+const aboveCS = (G, dz = 0) => poly([...topChain(G).map(([y, z]) => [y, z - dz]), [G.Dtot, 1e4], [0, 1e4]]);
+// lokaler Rahmen: Ursprung P (Welt y, z), Richtung d (Einheitsvektor)
+const atFrame = (cs, P, d) => cs.rotate(deg(Math.atan2(d[1], d[0]))).translate(P);
+function deriveHandle(G) {
+  const { p, errors } = G;
+  if (p.handle !== 'one' && p.handle !== 'bolt') return null;
+  const bolt = p.handle === 'bolt';
+  const hT = p.handleT, wallOut = p.capT - p.pocket;
+  if (hT > wallOut + 1e-6) { errors.push(tr('e.handleThick', { t: num(hT), max: num(wallOut) })); return null; }
+  // angeschraubt: Zapfen (x = 0 … xs) und Schraube (Spitze vor den Schienentaschen, Gewinde hinter dem Nutende)
+  const hbL = bolt ? pickScrewBelow(wallOut - 1) : 0, xs = Math.min(hT, hbL - HB_GRIP);
+  if (bolt && xs < HB_XB) { errors.push(tr('e.handleThin', { t: num(HB_XB), min: num(HB_XB + HB_GRIP + 2) })); return null; }
+  const L = p.handleL, H = p.handleH, bar = p.handleBar;
+  const phi = rad(Math.max(0, Math.min(45, p.handleAngle))), tp = Math.tan(phi), sc = 1 / Math.cos(phi);
+  const li = L / 2;
+  const uo = v => li + (H - v) * tp + bar * sc;            // Außenkante Bein (halber Abstand von der Mitte)
+  const ui = v => li + (H - v) * tp;                       // Innenkante Bein
+  const uc = (uo(0) + ui(0)) / 2;                          // Beinmitte auf der Oberkante
+  const nb = Math.max(10, Math.min(18, bar * 0.8)), tb = nb + 2 * HB_H * Math.tan(rad(HB_ANG));
+  const half = bolt ? Math.max(uo(0), uc + tb / 2 + HB_W) : uo(0);
+
+  // Sehne: Fußpunkte auf der Oberkante, symmetrisch um die gewünschte Mitte
+  const yc = G.Dtot / 2 + p.handlePos;
+  let beta = tierAtY(G, yc).alpha, ya = 0, yb = 0;
+  for (let it = 0; it < 5; it++) {
+    ya = yc - half * Math.cos(beta); yb = yc + half * Math.cos(beta);
+    beta = Math.atan2(topAtY(G, yb) - topAtY(G, ya), yb - ya);
+  }
+  if (ya < 3 || yb > G.Dtot - 3) { errors.push(tr('e.handleFit', { need: fx(yb - ya), d: fx(G.Dtot) })); return null; }
+  const za = topAtY(G, ya), zb = topAtY(G, yb), tb_ = Math.tan(beta);
+  let lift = 0;
+  for (const [y, z] of topChain(G)) if (y > ya && y < yb) lift = Math.max(lift, z - (za + (y - ya) * tb_));
+  const O = [(ya + yb) / 2, (za + zb) / 2 + lift / Math.cos(beta)];
+  const cb = Math.cos(beta), sb = Math.sin(beta);
+  const toW = cs => cs.rotate(deg(beta)).translate(O);
+  const ptW = (u, v) => [O[0] + u * cb - v * sb, O[1] + u * sb + v * cb];
+  const dirW = (du, dv) => [du * cb - dv * sb, du * sb + dv * cb];
+
+  // Bügel: Außen-Trapez minus Innen-Trapez, Beine nach unten verlängert (werden an der Kontur abgeschnitten)
+  const E = 400, vt = H + bar;
+  const outerExt = poly([[-uo(-E), -E], [uo(-E), -E], [uo(vt), vt], [-uo(vt), vt]]);
+  const innerExt = poly([[-ui(-E), -E], [ui(-E), -E], [li, H], [-li, H]]);
+  const r1 = Math.min(8, bar / 2 - 0.5), r2 = 3;
+  const frame = outerExt.subtract(innerExt)
+    .offset(-r1, 'Round', 2, 32).offset(r1, 'Round', 2, 32).offset(r2, 'Round', 2, 32).offset(-r2, 'Round', 2, 32);
+  const above = aboveCS(G, HANDLE_EMBED);
+  const lowerUV = rect(-1e4, -E - 1, 1e4, 0), upperUV = rect(-1e4, 0, 1e4, 1e4);
+  // Fußbereiche (mit Hohlkehlen bzw. Schuh): hier darf keine Teilungsfuge der Endkappe liegen
+  const fh = bolt ? tb / 2 + HB_W : bar * sc / 2 + 8;
+  const feet = [-1, 1].map(sg => {
+    const [y0] = ptW(sg * uc - fh, 0), [y1] = ptW(sg * uc + fh, 0);
+    return [Math.min(y0, y1) - 3, Math.max(y0, y1) + 3];
+  });
+  const hold = [-1, 1].map(sg => toW(rect(sg * uc - fh - 4, -22, sg * uc + fh + 4, 1)));
+  // Mittellinie des Bügels (für die Verbindungen bei geteilten Endkappen): Fuß vorn → Ecke → Ecke → Fuß hinten
+  const vTop = H + bar / 2, cTop = li - bar * tp / 2 + bar * sc / 2;
+  const path = [[-uc, 0], [-cTop, vTop], [cTop, vTop], [uc, 0]];
+  const out = { bolt, hT, H, L, bar, beta, lift, ya, yb, feet, hold, screws: [], partCS: null, bossCS: null, joints: [],
+    geo: { path, ptW, dirW, uc } };
+
+  if (!bolt) {
+    const W = toW(frame).intersect(above);
+    // Hohlkehlen zwischen Beinen und Oberkante
+    const outl = stairOutline(G), rf = 5;
+    const near = toW(rect(-uo(0) - 10, -15, uo(0) + 10, 18));
+    const fil = csUnion([W, outl]).offset(rf, 'Round', 2, 32).offset(-rf, 'Round', 2, 32).subtract(outl).intersect(near);
+    out.capCS = csUnion([W, fil]);
+  } else {
+    // Zapfen unter dem Fuß: oben (an der Oberkante) schmal, unten breit; reicht 0,5 mm in den Schuh
+    const tenon = sg => poly([[sg * uc - nb / 2, 0.5], [sg * uc - nb / 2, 0], [sg * uc - tb / 2, -HB_H], [sg * uc + tb / 2, -HB_H], [sg * uc + nb / 2, 0], [sg * uc + nb / 2, 0.5]]);
+    const shoe = sg => csUnion([rect(sg * uc - tb / 2 - HB_W, 0, sg * uc + tb / 2 + HB_W, 12).offset(-1.5, 'Round', 2, 16).offset(1.5, 'Round', 2, 16),
+      rect(sg * uc - tb / 2 - HB_W, 0, sg * uc + tb / 2 + HB_W, 2)]);
+    const tenons = csUnion([tenon(-1), tenon(1)]);
+    out.xs = xs;
+    out.capCS = toW(frame.intersect(lowerUV)).intersect(above);          // bei Stufen: Sockel bis auf die Kontur
+    out.partCS = toW(csUnion([frame.intersect(upperUV), shoe(-1), shoe(1)]));
+    out.tenonCS = toW(tenons);
+    // Nut in der Endkappe: Zapfen plus Spiel, nach oben frei
+    const open = sg => rect(sg * uc - nb / 2, 0, sg * uc + nb / 2, 50);
+    out.slotCS = toW(csUnion([tenons, open(-1), open(1)]).offset(G.tol, 'Miter'));
+    // Sicherungsschraube je Fuß: Senkkopf außen bündig im Zapfen, Gewinde in der Endkappe hinter dem Nutende
+    const S = SCREW.S4K;
+    for (const sg of [-1, 1]) out.screws.push({ p: ptW(sg * uc, -HB_H / 2), len: hbL, S });
+  }
+  const all = csUnion([out.capCS, out.partCS]);
+  const capAll = out.capCS;
+  const bb = all.bounds(), cbb = capAll.bounds();
+  out.zTop = bb.max[1];
+  out.cap = { y0: cbb.min[0], y1: cbb.max[0], zTop: cbb.max[1] };
+  out.polys = polysOf(all.subtract(stairOutline(G)));      // für die Zeichnung: nur was über die Kontur ragt
+  return out;
+}
+
+// Einteiliger Griff, Endkappe geteilt: je Fuge, die zwischen den Füßen liegt, eine Verbindung im Bügel.
+// Sie sitzt auf der Mittellinie dort, wo die Fuge den Bügel kreuzt, auf ein gerades Stück geschoben
+// (nicht in einer Ecke, nicht zu nah am Fuß). Ergebnis je Fuge: c.hz = Bereich des vorderen Teils über der Kontur.
+function handleJoints(G, cuts) {
+  const Hd = G.handle;
+  if (!Hd || Hd.bolt) return;
+  const { path, ptW, dirW } = Hd.geo, bar = Hd.bar, hT = Hd.hT;
+  const zone = aboveCS(G);
+  Hd.zone = zone;
+  const segs = [0, 1, 2].map(k => {
+    const [a, b] = [path[k], path[k + 1]], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    return { a, b, len, d: [(b[0] - a[0]) / len, (b[1] - a[1]) / len] };
+  });
+  const Dc = HJ.Lh + 4, low = bar + 15;
+  const allowed = [
+    [low / Math.max(0.2, segs[0].d[1]), segs[0].len - Dc],
+    [Dc, segs[1].len - Dc],
+    [Dc, segs[2].len - low / Math.max(0.2, -segs[2].d[1])],
+  ];
+  const arc0 = [0, segs[0].len, segs[0].len + segs[1].len];
+  const L = pickScrewBelow(hT - HJ.hs - 0.5);
+  const trap0 = HJ.hs + L - NUT_M4.t - 0.3;
+  const wS = bar - 4;
+  let fail = null;
+  if (wS < SCREW.M4L.hd + 2.4 || trap0 - (HJ.tS + 0.2) < 1.5) fail = 'e.handleJointThin';
+  const Wb = bar / 2 + 15;
+  const band = (A, B, ext0, ext1) => {                                // Streifen um die Strecke A–B (Welt), an den Enden verlängert
+    const d = [B[0] - A[0], B[1] - A[1]], l = Math.hypot(...d), e = [d[0] / l, d[1] / l];
+    return atFrame(rect(-ext0, -Wb, l + ext1, Wb), A, e);
+  };
+  const W = path.map(([u, v]) => ptW(u, v));
+  let lastArc = -Infinity;
+  for (const c of cuts) {
+    const [f0, f1] = [Hd.feet[0], Hd.feet[1]];
+    if (!(c.c > f0[1] && c.c + c.dd < f1[0])) continue;              // Fuge außerhalb des Bügels
+    if (fail) { G.errors.push(tr(fail, { bar: num(SCREW.M4L.hd + 6.4), t: 11 })); return; }
+    // Kreuzung der Fuge mit der Mittellinie (bevorzugt im oberen Steg)
+    const hits = [];
+    segs.forEach((sg, k) => {
+      const A = W[k], B = W[k + 1];
+      if ((A[0] - c.c) * (B[0] - c.c) <= 0 && A[0] !== B[0]) hits.push({ k, t: (c.c - A[0]) / (B[0] - A[0]) * sg.len });
+    });
+    const hit = hits.find(h => h.k === 1) || hits[0];
+    const want = hit ? arc0[hit.k] + hit.t : arc0[1] + segs[1].len / 2;
+    let best = null;
+    allowed.forEach(([t0, t1], k) => {
+      if (t1 < t0) return;
+      const a = Math.max(arc0[k] + t0, Math.min(arc0[k] + t1, want));
+      if (!best || Math.abs(a - want) < Math.abs(best.arc - want)) best = { arc: a, k, t: a - arc0[k] };
+    });
+    if (!best) { G.errors.push(tr('e.handleJointSmall')); return; }
+    if (best.arc < lastArc + 2 * HJ.Lh + 6) G.warnings.push(tr('e.handleJointClose'));
+    lastArc = best.arc;
+    const sg = segs[best.k];
+    const Puv = [sg.a[0] + sg.d[0] * best.t, sg.a[1] + sg.d[1] * best.t];
+    const P = ptW(...Puv), d = dirW(...sg.d), n = [-d[1], d[0]];
+    const halfFront = atFrame(rect(-1e4, -1e4, 0, 1e4), P, d);
+    let front;
+    if (best.k < 2) {
+      const parts = [band(W[0], W[1], 300, 0)];
+      if (best.k === 1) parts.push(circle(...W[1], Wb, 48), band(W[1], W[2], 0, 0));
+      front = csUnion(parts).intersect(halfFront);
+    } else {
+      const back = band(W[2], W[3], 0, 300).subtract(halfFront);
+      front = zone.subtract(back);
+    }
+    const tw = bar * 0.55, nw = tw * 0.62;
+    const tail = atFrame(poly([[-1, -nw / 2], [HJ.dd, -tw / 2], [HJ.dd, tw / 2], [-1, nw / 2]]), P, d);
+    c.hz = csUnion([front, tail]).intersect(zone);
+    const bolts = [-HJ.bs, HJ.bs].map(b => [P[0] + d[0] * b, P[1] + d[1] * b]);
+    Hd.joints.push({ P, d, n, wS, L, trap0, bolts, tw, nw });
+  }
+}
+// Griff-Lasche: liegt außen in einer Tasche über der Fuge; x = 0 außen, Kopfsenkungen außen
+function handleTabSolid(J) {
+  const len = 2 * HJ.Lh - 0.4, wid = J.wS - 0.4;
+  let m = ext(rect(-len / 2, -wid / 2, len / 2, wid / 2).offset(-1.5, 'Round', 2, 16).offset(1.5, 'Round', 2, 16), 0, HJ.tS);
+  const holes = [-HJ.bs, HJ.bs].flatMap(b => [ext(circle(b, 0, SCREW.M4L.clear / 2, 20), -1, HJ.tS + 1), ext(circle(b, 0, SCREW.M4L.hd / 2 + 0.6, 28), -1, HJ.hs)]);
+  return minus(m, holes);
+}
+// lokale (y, z)-Form der Lasche → Welt (gedreht auf die Bügelrichtung, an P)
+const tabToWorld = (m, J) => m.rotate([deg(Math.atan2(J.d[1], J.d[0])), 0, 0]).translate([0, J.P[0], J.P[1]]);
+function handleJointCuts(G) {
+  const out = [];
+  for (const J of (G.handle && G.handle.joints) || []) {
+    out.push(ext(atFrame(rect(-HJ.Lh - 0.2, -J.wS / 2 - 0.2, HJ.Lh + 0.2, J.wS / 2 + 0.2), J.P, J.d), -1, HJ.tS + 0.2));
+    for (const [y, z] of J.bolts) {
+      out.push(ext(circle(y, z, SCREW.M4L.clear / 2, 20), -1, G.handle.hT + 1));
+      out.push(ext(hex(y, z, NUT_M4.af + 0.3), J.trap0, G.handle.hT + 1));
+    }
+  }
+  return out;
+}
+// Zylinder in x-Richtung ab x0 (Radius r0 → r1)
+function cylX(x0, y, z, len, r0, r1 = r0) {
+  return M.Manifold.cylinder(len, r0, r1, 28).rotate([0, 90, 0]).translate([x0, y, z]);
+}
+// Griff mit Zapfen; Bohrung mit Senkung im Zapfen (Senkkopf bündig außen)
+function handlePart(G) {
+  const Hd = G.handle, cut = [];
+  for (const s of Hd.screws) {
+    cut.push(cylX(-1, s.p[0], s.p[1], Hd.xs + 2, s.S.clear / 2));
+    cut.push(cylX(-0.01, s.p[0], s.p[1], s.S.hh + 0.2, s.S.hd / 2 + 0.3, s.S.clear / 2 - 0.05));
+    cut.push(cylX(-1, s.p[0], s.p[1], 1, s.S.hd / 2 + 0.3));
+  }
+  return minus(union([ext(Hd.partCS, 0, Hd.hT), ext(Hd.tenonCS, 0, Hd.xs)]), cut);
+}
+// Schwalbenschwanz-Nut (außen offen, innen geschlossen) und Vorbohrung dahinter in der Endkappe
+function handleSlotCuts(G) {
+  const Hd = G.handle, out = [];
+  if (!Hd || !Hd.bolt) return out;
+  out.push(ext(Hd.slotCS, -1, Hd.xs + G.tol));
+  for (const s of Hd.screws) out.push(cylX(Hd.xs, s.p[0], s.p[1], s.len + 0.6 - Hd.xs, PILOT_R));
+  return out;
+}
+
 function sideProfile(G, cuts) {
   const { p } = G;
   const outline = stairOutline(G);
@@ -637,6 +872,7 @@ function sideProfile(G, cuts) {
   for (const b of G.braces) hold.push(rect(b.y - b.w / 2 - wl, -10, b.y + b.w / 2 + wl, braceTop(G) + BRACE_PILOT + 3));
   if (p.feet) for (const y of feetY(G)) hold.push(rect(y - p.footD / 2 - 3, -10, y + p.footD / 2 + 3, p.footH + wl));
   if (G.back) for (const z of G.back.zs) hold.push(rect(p.D - G.back.depth - 5, z - PILOT_R - 4, p.D + 10, z + PILOT_R + 4));
+  if (G.handle) hold.push(...G.handle.hold);       // volles Material unter den Griff-Füßen
   win = win.subtract(csUnion(hold));
   if (win.isEmpty()) return body;
   // Pfosten unter jeder Schiene (dort wird die Last eingeleitet), breite Felder zusätzlich mit Diagonale
@@ -703,7 +939,9 @@ function sideSolid(G, kind, profile2D, cuts) {
     const clip = sideOf(box(0, 5000, ya, yb, -3000, 3000), false).intersect(sideOf(box(-5000, T, ya, yb, -3000, 3000), true));
     body = union([halfL, halfR]).intersect(clip);
   }
-  const cut = [];
+  const Hd = kind === 'end' ? G.handle : null;
+  if (Hd) body = union([body, ext(Hd.capCS, 0, Hd.hT)]);
+  const cut = Hd ? [...handleSlotCuts(G), ...handleJointCuts(G)] : [];
   if (G.alu) {
     const notches = notchCS(G);
     cut.push(kind === 'end' ? ext(notches, T - p.pocket, T + 1) : ext(notches, -1, T + 1));
@@ -810,11 +1048,16 @@ function spliceSolid(G, sp) {
   return m.intersect(M.CrossSection.square([len, hgt]).offset(-r, 'Round').offset(r, 'Round').extrude(SPLICE_T + 2).translate([0, 0, -1]));
 }
 
-function splitPieces(G, solid, T, cuts) {
+function splitPieces(G, solid, T, cuts, withHandle = false) {
   if (!cuts.length) return [solid];
   const t2 = G.tol / 2;
-  const front = cuts.map(c => csUnion([rect(-1000, -1000, c.c, 1000), ...c.tails.map(t => poly([
-    [c.c - 1, t.zc - t.nw / 2], [c.c + c.dd, t.zc - t.tw / 2], [c.c + c.dd, t.zc + t.tw / 2], [c.c - 1, t.zc + t.nw / 2]]))]));
+  const zone = withHandle && G.handle && G.handle.zone;
+  const front = cuts.map(c => {
+    const f = csUnion([rect(-1000, -1000, c.c, 1000), ...c.tails.map(t => poly([
+      [c.c - 1, t.zc - t.nw / 2], [c.c + c.dd, t.zc - t.tw / 2], [c.c + c.dd, t.zc + t.tw / 2], [c.c - 1, t.zc + t.nw / 2]]))]);
+    // über der Kontur: Teilung im Griffbügel (ohne Naht an der Oberkante, sonst trennt der Versatz den Bügel ab)
+    return c.hz && zone ? csUnion([f, c.hz]).subtract(zone.subtract(c.hz.offset(0.05, 'Miter'))) : f;
+  });
   const pieces = [];
   for (let i = 0; i <= cuts.length; i++) {
     let region = i < cuts.length ? front[i].offset(-t2, 'Miter') : rect(-1000, -1000, 5000, 1000);
@@ -1293,6 +1536,8 @@ export function generate(params) {
   const Y = (a, b) => G.toYZ(a, b);
   try {
     // ---- Seitenteile
+    G.handle = deriveHandle(G);
+    if (G.errors.length) return result;
     const plan = planCuts(G, Math.max(p.capT, p.supT));
     if (!plan.ok) {
       G.errors.push(tr('e.sidesNoFit'));
@@ -1300,11 +1545,18 @@ export function generate(params) {
     }
     const cuts = plan.cuts;
     if (cuts.some(c => !c.splice)) G.warnings.push(tr('e.spliceLow'));
+    if (G.handle) {
+      // Teilungsfuge durch einen Griff-Fuß (nur wenn es aufs Bett sonst nicht passt); einteilig: Bügel verbinden
+      if (cuts.some(c => G.handle.feet.some(([y0, y1]) => c.c + c.dd > y0 && c.c < y1))) G.warnings.push(tr('e.handleCutFoot'));
+      handleJoints(G, cuts);
+      if (G.errors.length) return result;
+    }
+    result.info.handle = G.handle ? { bolt: G.handle.bolt, top: G.handle.zTop } : null;
     G.braces = (p.brace && G.nTiers === 1) ? deriveBraces(G, cuts) : [];
     const prof2D = sideProfile(G, cuts);
     const endSolid = sideSolid(G, 'end', prof2D, cuts);
     const supSolid = G.supports.length ? sideSolid(G, 'sup', prof2D, cuts) : null;
-    const endPieces = splitPieces(G, endSolid, p.capT, cuts);
+    const endPieces = splitPieces(G, endSolid, p.capT, cuts, true);
     const supPieces = supSolid ? splitPieces(G, supSolid, p.supT, cuts) : [];
     const np = endPieces.length;
     const suffix = i => np > 1 ? tr('p.partOf', { i: i + 1, n: np }) : '';
@@ -1317,6 +1569,43 @@ export function generate(params) {
       result.assembly.push({ mesh: toMesh(bendMesh(G.segT[0], pc)), role: 'printed', tag: 'side', explode: bendVec(G.segT[0], [-1, 0, 0]) });
       result.assembly.push({ mesh: toMesh(bendMesh(G.segT[Tn], pc.mirror([1, 0, 0]).translate([p.W, 0, 0]))), role: 'printed', tag: 'side', explode: bendVec(G.segT[Tn], [1, 0, 0]) });
     });
+    // ---- Tragegriffe (angeschraubt): je Endkappe ein Griff, von außen mit den Zapfen in die Nuten geschoben,
+    // je Fuß eine Senkkopfschraube von außen durch den Zapfen in die Endkappe
+    if (G.handle && G.handle.bolt) {
+      const Hd = G.handle, part = handlePart(G);
+      const piece = printPart(G, part.rotate([0, -90, 0]), tr('p.handle'), 2, { group: 'side', short: tr('p.handle') });   // Außenfläche aufs Bett
+      if (!piece.fit.ok) G.warnings.push(tr('e.handleBed', { size: piece.size.map(v => fx(v)).join(' × ') }));
+      result.parts.push(piece);
+      for (const [T2, right] of [[G.segT[0], false], [G.segT[Tn], true]]) {
+        const out = right ? 1 : -1;
+        const m = right ? part.mirror([1, 0, 0]).translate([p.W, 0, 0]) : part;
+        result.assembly.push({ mesh: toMesh(bendMesh(T2, m)), role: 'printed', tag: 'handle', explode: bendVec(T2, [out * 1.6, 0, 0]) });
+        for (const sc of Hd.screws) {
+          const x = right ? p.W - sc.S.hh : sc.S.hh;
+          hw.push({ type: 'screw', handle: true, s: 'S4K', len: sc.len, drawLen: sc.len - sc.S.hh, p: bendPt(T2, [x, ...sc.p]), dir: bendVec(T2, [-out, 0, 0]),
+            ex: bendVec(T2, [out * 2.6, 0, 0]) });
+        }
+      }
+    }
+    // ---- Griff-Laschen (einteiliger Griff, Endkappe geteilt): außen in der Tasche, M4 mit Mutter innen
+    if (G.handle && G.handle.joints.length) {
+      const Hd = G.handle;
+      const tab = handleTabSolid(Hd.joints[0]);
+      result.parts.push(printPart(G, tab.rotate([0, -90, 0]), tr('p.handleTab'), 2 * Hd.joints.length, { group: 'side', short: tr('p.handleTab') }));
+      for (const [T2, right] of [[G.segT[0], false], [G.segT[Tn], true]]) {
+        const out = right ? 1 : -1;
+        const X = x => (right ? p.W - x : x);
+        for (const J of Hd.joints) {
+          let m = tabToWorld(handleTabSolid(J), J);
+          if (right) m = m.mirror([1, 0, 0]).translate([p.W, 0, 0]);
+          result.assembly.push({ mesh: toMesh(bendMesh(T2, m)), role: 'printed', tag: 'tab', explode: bendVec(T2, [out * 1.5, 0, 0]) });
+          for (const [y, z] of J.bolts) {
+            hw.push({ type: 'screw', handle: true, s: 'M4L', len: J.L, p: bendPt(T2, [X(HJ.hs), y, z]), dir: bendVec(T2, [-out, 0, 0]), ex: bendVec(T2, [out * 2, 0, 0]) });
+            hw.push({ type: 'nut', af: NUT_M4.af, t: NUT_M4.t, p: bendPt(T2, [X(HJ.hs + J.L - NUT_M4.t / 2), y, z]), dir: bendVec(T2, [-out, 0, 0]), ex: bendVec(T2, [-out * 0.6, 0, 0]) });
+          }
+        }
+      }
+    }
     supPieces.forEach((pc, i) => {
       // Keil: zum Drucken so zurückdrehen, dass die linke Außenfläche flach aufs Bett kommt
       const flat = G.bendA ? pc.translate([-p.supT / 2, 0, 0]).rotate([0, 0, -G.bendA / 2]).translate([p.supT / 2, 0, 0]) : pc;
@@ -1722,6 +2011,9 @@ function drawingData(G, prof2D, cuts) {
       strips: (G.plateStrips || []).map(st => ({ lo: G.toYZ(st.lo, 0)[0], seam: st.seamHi !== null ? G.toYZ(st.seamHi, 0)[0] : null })) } : null,
     feet: p.feet ? feetY(G) : [], footD: p.footD, psus, pitch: G.rails.length > 1 ? G.rails[1] - G.rails[0] : 0,
     bendAngle: G.bendA, bendTotal: G.bendA * G.supports.length,
+    handle: G.handle ? { polys: G.handle.polys, t: G.handle.hT, top: G.handle.zTop, bolt: G.handle.bolt, H: G.handle.H, L: G.handle.L,
+      joints: G.handle.joints.map(J => ({ P: J.P, d: J.d, wS: J.wS, Lh: HJ.Lh, bolts: J.bolts, tw: J.tw, nw: J.nw, dd: HJ.dd, bar: G.handle.bar })) } : null,
+    hTop: Math.max(G.hBlast, G.handle ? G.handle.zTop : 0),
   };
 }
 

@@ -28,18 +28,19 @@ export function buildDrawing(result, params) {
     ox = x0; oy = y0; W0 = x1 - x0; D0 = y1 - y0;
   }
   const view = { x0: 28, y0: 16, x1: 410, y1: 196 };
+  const H0 = d.hTop || d.hB;                          // Gesamthöhe (mit Tragegriff)
   const dimPad = 16;
   let k = 1;
   for (const sc of SCALES) {
     const s = 1 / sc;
     const wNeed = W0 * s + 30 + D0 * s + 2 * dimPad;
-    const hNeed = d.hB * s + 26 + D0 * s + 2 * dimPad;
+    const hNeed = H0 * s + 26 + D0 * s + 2 * dimPad;
     if (wNeed <= view.x1 - view.x0 && hNeed <= view.y1 - view.y0) { k = sc; break; }
     k = sc;
   }
   const s = 1 / k;
   const fx = view.x0 + dimPad;                        // Vorderansicht: Ursprung links unten
-  const fy = view.y0 + dimPad + d.hB * s;
+  const fy = view.y0 + dimPad + H0 * s;
   const sx = fx + W0 * s + 30;                        // Seitenansicht (von links) rechts daneben
   const tyBase = fy + 26 + D0 * s;                    // Draufsicht darunter (y nach oben)
 
@@ -109,7 +110,8 @@ export function buildDrawing(result, params) {
     show('front', ([x, z]) => F(x, z), b => -mid(b, 1));
     const sup = d.bentSup || [];                                  // Stützenmitten an der Vorderkante (projiziert)
     sup.forEach(x => line(F(x, -3), F(x, d.hB + 3), 'c'));
-    dimH(F(ox, d.hB), F(ox + W0, d.hB), F(0, d.hB)[1] - 8, f1(W0));
+    dimH(F(ox, d.hB), F(ox + W0, d.hB), F(0, H0)[1] - 8, f1(W0));
+    if (d.handle) dimV(F(ox, 0), F(ox, H0), F(ox, 0)[0] - 14, f1(H0));
     dimV(F(ox, 0), F(ox, d.hF), F(ox, 0)[0] - 7, f1(d.hF));
     [ox, ...sup, ox + W0].forEach((x, i, arr) => { if (i) dimH(F(arr[i - 1], 0), F(x, 0), fy + 7, f1(x - arr[i - 1])); });
     title([fx, view.y0 + 1], tr('dr.front'));
@@ -145,11 +147,13 @@ export function buildDrawing(result, params) {
     line(F(x0, d.hF), F(x1, d.hF), 'v');
   };
   sideBlock(0, d.capT); sideBlock(d.W - d.capT, d.W);
+  if (d.handle && d.handle.top > d.hB) { rectP(F(0, d.hB), F(d.handle.t, d.handle.top)); rectP(F(d.W - d.handle.t, d.hB), F(d.W, d.handle.top)); }
   d.supports.forEach(c => sideBlock(c - d.supT / 2, c + d.supT / 2));
   // Mittellinien der Stützen
   d.supports.forEach(c => line(F(c, -3), F(c, d.hB + 3), 'c'));
   // Maße
-  dimH(F(0, d.hB), F(d.W, d.hB), F(0, d.hB)[1] - 8, f1(d.W));
+  dimH(F(0, d.hB), F(d.W, d.hB), F(0, H0)[1] - 8, f1(d.W));
+  if (d.handle) dimV(F(0, 0), F(0, H0), F(0, 0)[0] - 14, f1(H0));
   dimV(F(0, 0), F(0, d.hF), F(0, 0)[0] - 7, f1(d.hF));
   let prev = 0;
   const chainY = fy + 7;
@@ -165,6 +169,8 @@ export function buildDrawing(result, params) {
   const outlinePath = d.outline.map(pg => 'M' + pts(pg.map(p => Sd(p[0], p[1]))).replace(/ /g, ' L') + ' Z').join(' ');
   push(`<clipPath id="sideclip"><path d="${outlinePath}"/></clipPath>`);
   push(`<path class="v f" fill-rule="evenodd" d="${outlinePath}"/>`);
+  // Tragegriff (einteilig bzw. aufgeschoben) über der Oberkante
+  if (d.handle) push(`<path class="v f" fill-rule="evenodd" d="${d.handle.polys.map(pg => 'M' + pts(pg.map(p => Sd(p[0], p[1]))).replace(/ /g, ' L') + ' Z').join(' ')}"/>`);
   // Taschen für die Schienen (von außen unsichtbar)
   push('<g clip-path="url(#sideclip)">');
   for (const pg of d.notches) polygon(pg.map(p => Sd(p[0], p[1])), 'h', false);

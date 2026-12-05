@@ -35,6 +35,7 @@ applyStatic();
 const isPrint = p => p.mode !== 'alu';           // A (Schienen) und C (Platte) sind gedruckt
 const isPlate = p => p.mode === 'plate';
 const isAlu = p => p.mode === 'alu';
+const hasHandle = p => p.handle === 'one' || p.handle === 'bolt';
 const FONTS = [
   ['metal-mania', 'Metal Mania'], ['new-rocker', 'New Rocker'], ['pirata-one', 'Pirata One (Fraktur)'],
   ['unifrakturmaguntia', 'UnifrakturMaguntia'], ['black-ops-one', 'Black Ops One (Stencil)'], ['creepster', 'Creepster'],
@@ -144,6 +145,15 @@ const GROUPS = [
     { id: 'textMode', type: 'select', options: [['engrave', 'opt.textMode.engrave'], ['emboss', 'opt.textMode.emboss']] },
     { id: 'textDepth', unit: 'mm', min: 0.4, max: 4, step: 0.1 },
     { id: 'textHi', type: 'check' },
+  ] },
+  { title: 'g.handle', open: false, fields: [
+    { id: 'handle', type: 'select', options: [['off', 'opt.handle.off'], ['one', 'opt.handle.integral'], ['bolt', 'opt.handle.bolt']] },
+    { id: 'handleL', unit: 'mm', min: 80, max: 250, step: 1, show: hasHandle },
+    { id: 'handleH', unit: 'mm', min: 20, max: 80, step: 1, show: hasHandle },
+    { id: 'handleBar', unit: 'mm', min: 10, max: 30, step: 0.5, show: hasHandle },
+    { id: 'handleT', unit: 'mm', min: 6, max: 30, step: 0.5, show: hasHandle },
+    { id: 'handleAngle', unit: '°', min: 0, max: 45, step: 1, show: hasHandle },
+    { id: 'handlePos', unit: 'mm', min: -200, max: 200, step: 1, show: hasHandle },
   ] },
   { title: 'g.psu', open: false, fields: [
     { id: 'psu', type: 'check' },
@@ -843,6 +853,7 @@ function renderBom() {
   const extra = [
     ...(p.brace ? [t(p.mode === 'alu' ? 'asm.brace.alu' : 'asm.brace.print')] : []),
     ...(p.back ? [t('asm.back')] : []),
+    ...(result.info.handle ? [t(result.info.handle.bolt ? 'asm.handle.bolt' : 'asm.handle.integral')] : []),
     ...(p.clips.length ? [t('asm.clip.insert'),
       ...(p.clips.some(c => c.type !== 'bayonet') ? [t('asm.clip.spring')] : []),
       ...(p.clips.some(c => c.type === 'bayonet') ? [t('asm.clip.bayonet')] : [])] : []),

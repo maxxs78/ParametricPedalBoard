@@ -22,6 +22,8 @@ const CONFIGS = {
   'psu-box-one': { psu: true, psuType: 'box', psuOne: true, psuW: 80, psuL: 130, psuH: 34 },
   'psu-bracket': { psu: true, psuType: 'bracket' },
   'psu-alu-two': { mode: 'alu', psu: true, psuCount: 2, psuW: 70, psuL: 100, psuH: 25, W: 900 },
+  'handle-one': { handle: 'one', bedX: 300, bedY: 300 },
+  'handle-bolt': { handle: 'bolt', bend: true, bendAngle: 8 },
 };
 
 const round = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
